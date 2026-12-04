@@ -229,43 +229,119 @@ jobs:
           UPDATE_WEBHOOK_SECRET: ${{ secrets.UPDATE_WEBHOOK_SECRET }}
         run: |
           VERSION=${GITHUB_REF#refs/tags/v}
-          echo "Processing signatures for version $VERSION..."
+          BASE_DL_URL="https://github.com/Komarcalabs/huntban-desktop/releases/download/v${VERSION}"
+          RELEASE_URL="https://github.com/Komarcalabs/huntban-desktop/releases/tag/v${VERSION}"
+          echo "Processing artifacts & signatures for version $VERSION..."
 
-          # Safely find existing .sig files
+          # Discover actual updater files and signatures
+          MAC_UPDATER_FILE=$(find ./artifacts/macos -type f -name "*.app.tar.gz" ! -name "*.sig" | head -n 1)
           MAC_SIG_FILE=$(find ./artifacts/macos -type f -name "*.app.tar.gz.sig" | head -n 1)
+          WIN_UPDATER_FILE=$(find ./artifacts/windows -type f -name "*-setup.exe" ! -name "*.sig" | head -n 1)
+          if [ -z "$WIN_UPDATER_FILE" ]; then
+            WIN_UPDATER_FILE=$(find ./artifacts/windows -type f -name "*.exe" ! -name "*.sig" | head -n 1)
+          fi
           WIN_SIG_FILE=$(find ./artifacts/windows -type f -name "*.exe.sig" | head -n 1)
 
           MAC_SIG=""
           WIN_SIG=""
 
-          # Only process if file physically exists
-          if [ -f "$MAC_SIG_FILE" ]; then
+          if [ -n "$MAC_SIG_FILE" ] && [ -f "$MAC_SIG_FILE" ]; then
             MAC_SIG=$(cat "$MAC_SIG_FILE" | awk '/Public signature:/{flag=1; next} /Make sure to include/{flag=0; next} flag' | awk 'NF' | tail -n 1)
           else
-            echo "Warning: MacOS signature file not found or empty path ($MAC_SIG_FILE)"
+            echo "Warning: MacOS signature file not found ($MAC_SIG_FILE)"
           fi
 
-          if [ -f "$WIN_SIG_FILE" ]; then
+          if [ -n "$WIN_SIG_FILE" ] && [ -f "$WIN_SIG_FILE" ]; then
             WIN_SIG=$(cat "$WIN_SIG_FILE" | awk '/Public signature:/{flag=1; next} /Make sure to include/{flag=0; next} flag' | awk 'NF' | tail -n 1)
           else
-            echo "Warning: Windows signature file not found or empty path ($WIN_SIG_FILE)"
+            echo "Warning: Windows signature file not found ($WIN_SIG_FILE)"
+          fi
+
+          MAC_UPDATER_NAME="Huntban.app.tar.gz"
+          if [ -n "$MAC_UPDATER_FILE" ] && [ -f "$MAC_UPDATER_FILE" ]; then
+            MAC_UPDATER_NAME=$(basename "$MAC_UPDATER_FILE")
+          fi
+
+          WIN_UPDATER_NAME="Huntban_${VERSION}_x64-setup.exe"
+          if [ -n "$WIN_UPDATER_FILE" ] && [ -f "$WIN_UPDATER_FILE" ]; then
+            WIN_UPDATER_NAME=$(basename "$WIN_UPDATER_FILE")
+          fi
+
+          # Discover public human-friendly installers (.dmg for macOS, -setup.exe & .msi for Windows)
+          MAC_DMG_FILE=$(find ./artifacts/macos -type f -name "*.dmg" ! -name "*.sig" | head -n 1)
+          MAC_DMG_NAME=""
+          MAC_DMG_URL=""
+          MAC_DMG_SIZE=""
+          MAC_DMG_SHA=""
+          MAC_ARCH="Apple Silicon (M1-M4)"
+          if [ -n "$MAC_DMG_FILE" ] && [ -f "$MAC_DMG_FILE" ]; then
+            MAC_DMG_NAME=$(basename "$MAC_DMG_FILE")
+            MAC_DMG_URL="${BASE_DL_URL}/${MAC_DMG_NAME}"
+            MAC_DMG_SIZE=$(wc -c < "$MAC_DMG_FILE" | tr -d ' ')
+            MAC_DMG_SHA=$(sha256sum "$MAC_DMG_FILE" | awk '{print $1}')
+            if [[ "$MAC_DMG_NAME" == *universal* ]]; then
+              MAC_ARCH="Universal (Apple Silicon + Intel)"
+            elif [[ "$MAC_DMG_NAME" == *x64* ]] || [[ "$MAC_DMG_NAME" == *x86_64* ]]; then
+              MAC_ARCH="Intel (x64)"
+            fi
+          else
+            echo "Warning: macOS .dmg installer not found"
+          fi
+
+          WIN_EXE_NAME=""
+          WIN_EXE_URL=""
+          WIN_EXE_SIZE=""
+          WIN_EXE_SHA=""
+          if [ -n "$WIN_UPDATER_FILE" ] && [ -f "$WIN_UPDATER_FILE" ]; then
+            WIN_EXE_NAME="$WIN_UPDATER_NAME"
+            WIN_EXE_URL="${BASE_DL_URL}/${WIN_EXE_NAME}"
+            WIN_EXE_SIZE=$(wc -c < "$WIN_UPDATER_FILE" | tr -d ' ')
+            WIN_EXE_SHA=$(sha256sum "$WIN_UPDATER_FILE" | awk '{print $1}')
+          fi
+
+          WIN_MSI_FILE=$(find ./artifacts/windows -type f -name "*.msi" ! -name "*.sig" | head -n 1)
+          WIN_MSI_NAME=""
+          WIN_MSI_URL=""
+          WIN_MSI_SIZE=""
+          WIN_MSI_SHA=""
+          if [ -n "$WIN_MSI_FILE" ] && [ -f "$WIN_MSI_FILE" ]; then
+            WIN_MSI_NAME=$(basename "$WIN_MSI_FILE")
+            WIN_MSI_URL="${BASE_DL_URL}/${WIN_MSI_NAME}"
+            WIN_MSI_SIZE=$(wc -c < "$WIN_MSI_FILE" | tr -d ' ')
+            WIN_MSI_SHA=$(sha256sum "$WIN_MSI_FILE" | awk '{print $1}')
           fi
 
           echo "Mac Sig: ${MAC_SIG:0:10}..."
           echo "Win Sig: ${WIN_SIG:0:10}..."
+          echo "Mac DMG: ${MAC_DMG_NAME:-none}"
+          echo "Win EXE: ${WIN_EXE_NAME:-none} | MSI: ${WIN_MSI_NAME:-none}"
           echo "Constructing JSON payload..."
 
-          # Use jq to safely construct the JSON payload
           PAYLOAD=$(jq -n \
             --arg version "$VERSION" \
             --arg notes "Lanzamiento automatizado de Huntban Desktop v$VERSION" \
+            --arg release_url "$RELEASE_URL" \
             --arg mac_sig "$MAC_SIG" \
-            --arg mac_url "https://github.com/Komarcalabs/huntban-desktop/releases/download/v$VERSION/Huntban.app.tar.gz" \
+            --arg mac_url "${BASE_DL_URL}/${MAC_UPDATER_NAME}" \
             --arg win_sig "$WIN_SIG" \
-            --arg win_url "https://github.com/Komarcalabs/huntban-desktop/releases/download/v$VERSION/Huntban_${VERSION}_x64-setup.exe" \
+            --arg win_url "${BASE_DL_URL}/${WIN_UPDATER_NAME}" \
+            --arg mac_dmg_url "$MAC_DMG_URL" \
+            --arg mac_dmg_name "$MAC_DMG_NAME" \
+            --arg mac_dmg_arch "$MAC_ARCH" \
+            --arg mac_dmg_size "$MAC_DMG_SIZE" \
+            --arg mac_dmg_sha "$MAC_DMG_SHA" \
+            --arg win_exe_url "$WIN_EXE_URL" \
+            --arg win_exe_name "$WIN_EXE_NAME" \
+            --arg win_exe_size "$WIN_EXE_SIZE" \
+            --arg win_exe_sha "$WIN_EXE_SHA" \
+            --arg win_msi_url "$WIN_MSI_URL" \
+            --arg win_msi_name "$WIN_MSI_NAME" \
+            --arg win_msi_size "$WIN_MSI_SIZE" \
+            --arg win_msi_sha "$WIN_MSI_SHA" \
             '{
               version: $version,
               notes: $notes,
+              releaseUrl: $release_url,
               platforms: {
                 "darwin-aarch64": {
                   signature: $mac_sig,
@@ -275,6 +351,33 @@ jobs:
                   signature: $win_sig,
                   url: $win_url
                 }
+              },
+              installers: {
+                macos: (if $mac_dmg_url != "" then {
+                  url: $mac_dmg_url,
+                  fileName: $mac_dmg_name,
+                  format: "dmg",
+                  arch: $mac_dmg_arch,
+                  minOs: "macOS 12+",
+                  sizeBytes: ($mac_dmg_size | tonumber? // null),
+                  sha256: (if $mac_dmg_sha != "" then $mac_dmg_sha else null end)
+                } else null end),
+                windows: (if $win_exe_url != "" then {
+                  url: $win_exe_url,
+                  fileName: $win_exe_name,
+                  format: "exe",
+                  arch: "Windows 10/11 (64-bit)",
+                  minOs: "Windows 10+",
+                  sizeBytes: ($win_exe_size | tonumber? // null),
+                  sha256: (if $win_exe_sha != "" then $win_exe_sha else null end),
+                  msi: (if $win_msi_url != "" then {
+                    url: $win_msi_url,
+                    fileName: $win_msi_name,
+                    format: "msi",
+                    sizeBytes: ($win_msi_size | tonumber? // null),
+                    sha256: (if $win_msi_sha != "" then $win_msi_sha else null end)
+                  } else null end)
+                } else null end)
               }
             }')
 
